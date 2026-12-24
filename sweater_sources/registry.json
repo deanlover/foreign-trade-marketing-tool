@@ -1,0 +1,74 @@
+{
+  "PC01": {
+    "public_style": "JW-RS-003",
+    "source_id": "1601634298616",
+    "slug": "cotton-baby-knit-sweater-set",
+    "public_page": "https://www.jadeweavertextiles.com/products/cotton-baby-knit-sweater-set/",
+    "sample_id": "PC01",
+    "title": "Cotton Baby Knit Sweater Set",
+    "archive_sha256": "3cb50f888a8fb6d944c2fe96e8accfcbdaef029f4308ff2c6515c523ffcbfaf9"
+  },
+  "PC02": {
+    "public_style": "JW-BK-001",
+    "source_id": "1601414716098",
+    "slug": "apple-motif-knit-dress",
+    "public_page": "https://www.jadeweavertextiles.com/products/apple-motif-knit-dress/",
+    "sample_id": "PC02",
+    "title": "Apple motif knit dress",
+    "archive_sha256": "a4b0f501b29857bb562214598be15b7160c0b632dbdb7c599af0c8cc518b1d19"
+  },
+  "PC03": {
+    "public_style": "JW-SW-001",
+    "source_id": "1600611773795",
+    "slug": "womens-ribbed-high-neck-sweater",
+    "public_page": "https://www.jadeweavertextiles.com/products/womens-ribbed-high-neck-sweater/",
+    "sample_id": "PC03",
+    "title": "Women's ribbed high neck sweater",
+    "archive_sha256": "d86dc0a922f688996bcfe5c7cfb946448d2fac1ee976313ec6acacb686c0c74b"
+  },
+  "PC04": {
+    "public_style": "JW-SW-002",
+    "source_id": "62298420460",
+    "slug": "mens-merino-wool-cable-knit-sweater",
+    "public_page": "https://www.jadeweavertextiles.com/products/mens-merino-wool-cable-knit-sweater/",
+    "sample_id": "PC04",
+    "title": "Men's Merino Wool Cable Knit Sweater",
+    "archive_sha256": "151db2f7333fdbcf45c672f693ec7f08e8dcb8087a14cf5d2f7f721473fad42c"
+  },
+  "PC05": {
+    "public_style": "JW-SW-008",
+    "source_id": "1601572246540",
+    "slug": "womens-half-sleeve-cashmere-sweater",
+    "public_page": "https://www.jadeweavertextiles.com/products/womens-half-sleeve-cashmere-sweater/",
+    "sample_id": "PC05",
+    "title": "Women's Half-Sleeve Cashmere Sweater",
+    "archive_sha256": "d9a7cc1c0d9e227a47b2f5ddd79c7859ebc1c364930c3201ed4c6ec818710ad8"
+  },
+  "PC06": {
+    "public_style": "JW-BK-002",
+    "source_id": "11000038542401",
+    "slug": "kids-animal-pattern-cotton-wool-sweater",
+    "public_page": "https://www.jadeweavertextiles.com/products/kids-animal-pattern-cotton-wool-sweater/",
+    "sample_id": "PC06",
+    "title": "Kids' Animal Pattern Cotton Wool Sweater",
+    "archive_sha256": "f81982f6e27692803dbef37d20d08231159974dd77b0b0b51ddb7ba3cde0d3d5"
+  },
+  "PC07": {
+    "public_style": "JW-BK-009",
+    "source_id": "10000042420684",
+    "slug": "cotton-button-front-baby-cardigan",
+    "public_page": "https://www.jadeweavertextiles.com/products/cotton-button-front-baby-cardigan/",
+    "sample_id": "PC07",
+    "title": "Cotton Button-Front Baby Cardigan",
+    "archive_sha256": "60fbadcef214f3ac29886f7538e70dfbf71c0d3f93005c67d4bfd22ec5bf9b82"
+  },
+  "PC08": {
+    "public_style": "JW-SW-009",
+    "source_id": "11000037703368",
+    "slug": "womens-openwork-mohair-blend-sweater",
+    "public_page": "https://www.jadeweavertextiles.com/products/womens-openwork-mohair-blend-sweater/",
+    "sample_id": "PC08",
+    "title": "Women's Openwork Mohair Blend Sweater",
+    "archive_sha256": "8042045e8748f96a1543c59281a372848e64843c7c9be38233abc278ec10812f"
+  }
+}

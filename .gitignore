@@ -1,0 +1,31 @@
+# Python / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Test scratch & local runtime logs
+.test-tmp/
+test-temp-models/
+start_log.txt
+*.log
+
+# Local business / customer data (keep out of Git)
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+
+# Secrets / credentials
+.env
+.env.*
+*.key
+*.pem
+*.kdbx
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
