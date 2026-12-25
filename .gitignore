@@ -29,3 +29,11 @@ data/
 Thumbs.db
 desktop.ini
 *.swp
+logs/
+*.log.*
+*-journal
+private/
+credentials.json
+token.json
+*员工*登录*.*
+*staff_login*.*
