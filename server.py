@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""外贸营销工具第一版（v1.2）：本机服务。只监听 127.0.0.1，不发送任何消息；
-只在本机调用 Ollama（127.0.0.1:11434）解析粘贴内容，不连外网。
+"""外贸营销工具（v1.2）：本机服务。Dot 邮件默认模拟，SMTP 须另行配置并人工触发。
 
 运行：python server.py            （或双击 启动.bat）
 恢复：python server.py --restore  （或双击 恢复备份.bat，须先关闭工具窗口）
@@ -19,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 import core
 import llm
+import outreach_mail as mail
 import sweater_batch
 from d09_collect import ACTOR as SWEATER_ACTOR
 
@@ -73,11 +73,68 @@ def visible_versions(conn, versions, employee):
     return [dict(v, import_id=visible[v["id"]]) for v in versions if v["id"] in visible]
 
 
+def outreach_route(conn, method, path, body, employee):
+    if not isinstance(body, dict):
+        raise core.UserError("需要 JSON 对象")
+    who = employee or body.get("by") or "本机"
+    if not isinstance(who, str):
+        raise core.UserError("操作人无效")
+    if method == "GET":
+        if path == "overview":
+            return mail.overview(conn)
+        if path == "config":
+            return mail.get_smtp_config(conn)
+        if path == "sequences":
+            return mail.list_sequences(conn)
+    if method == "POST":
+        if path == "config":
+            if employee:
+                raise PermissionError
+            return mail.save_smtp_config(conn, body)
+        if path == "import-dot":
+            if ("records" in body) == ("csv_text" in body):
+                raise core.UserError("请选择记录列表或 CSV 文本")
+            records = mail.parse_dot_csv(body["csv_text"]) if "csv_text" in body else body["records"]
+            return mail.import_dot_leads(conn, records, batch_code=body.get("batch_code", ""), who=who)
+        if path == "sequences":
+            ids = body.get("product_ids", [])
+            optional = [body[k] for k in ("person_id", "campaign_id") if body.get(k) is not None]
+            if (not isinstance(ids, list) or any(type(i) is not int or not 0 < i < 2**63 for i in
+                    [*ids, body.get("company_id"), *optional])
+                    or not isinstance(body.get("language") or "", str)):
+                raise core.UserError("客户、联系人、活动、产品编号或语言无效")
+            sid = mail.create_outreach_sequence(conn, body["company_id"], body.get("campaign_id"),
+                    body.get("person_id"), ids, body.get("language"), who)
+            return {"id": sid}
+        if path == "dispatch-tick":
+            mode = mail.get_smtp_config(conn)["mode"]
+            if body.get("mode", "mock") != mode:
+                raise core.UserError("发送通道不符，真实调度须明确指定 SMTP")
+            if employee and mode == "smtp":
+                raise PermissionError
+            return mail.run_dispatch_tick(conn, max_send=body.get("max_send"))
+        match = re.fullmatch(r"sequences/([0-9]{1,18})/(approve-queue|event)", path)
+        if match:
+            sid = int(match[1])
+            if match[2] == "approve-queue":
+                if body.get("mode", "mock") != mail.get_smtp_config(conn)["mode"]:
+                    raise core.UserError("通道发生变化，请刷新后重新审核")
+                mail.approve_and_queue_sequence(conn, sid, who)
+            else:
+                if not isinstance(body.get("detail", ""), str):
+                    raise core.UserError("事件详情须为文本")
+                mail.record_email_event(conn, sid, body.get("event_type"), body.get("detail", ""), who)
+            return {"ok": True}
+    raise core.UserError("未知邮件操作")
+
+
 def route(method, path, q, body, employee=None):
     c = CONN
     m = lambda pat: re.fullmatch(pat, path)
     if path == "/api/meta":
         return meta()
+    if path.startswith("/api/outreach/"):
+        return outreach_route(c, method, path[len("/api/outreach/"):], body, employee)
     # 产品
     if path == "/api/products" and method == "GET":
         return core.rows(c.execute("SELECT * FROM products ORDER BY id DESC"))
@@ -363,6 +420,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         u = urlparse(self.path)
+        if u.path.startswith("/api/outreach/") and not self._local_origin(method != "GET"):
+            return self._send(403, {"error": "请从营销工具页面操作"})
         if self.employee and not self._local_origin(method in ("POST", "PUT")):
             return self._send(403, {"error": "请从已登录的营销工作台操作"})
         if u.path == "/api/sweater-batches" or u.path.startswith("/api/sweater-batches/"):
@@ -413,7 +472,10 @@ class Handler(BaseHTTPRequestHandler):
         body = {}
         n = int(self.headers.get("Content-Length") or 0)
         if n:
-            body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            try:
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            except ValueError:
+                return self._send(400, {"error": "JSON 格式无效"})
         if self.employee and method in ("POST", "PUT"):
             if not isinstance(body, dict):
                 return self._send(400, {"error": "请求内容无效"})

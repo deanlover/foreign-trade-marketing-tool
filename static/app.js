@@ -35,7 +35,7 @@ function form(fields, data = {}) {
 function readForm(el) { const o = {}; el.querySelectorAll("[name]").forEach((i) => (o[i.name] = i.type === "checkbox" ? (i.checked ? 1 : 0) : i.value)); return o; }
 
 // ------------------------------------------------------------ 导航
-const VIEWS = { todo: "待我处理", inquiries: "客户需求与草稿", companies: "买家线索", products: "产品资料", imports: "粘贴导入", sweaters: "八款留档采集", summary: "工作汇总" };
+const VIEWS = { todo: "待我处理", inquiries: "客户需求与草稿", companies: "买家线索", products: "产品资料", imports: "粘贴导入", sweaters: "八款留档采集", outreach: "邮件序列（Dot）", summary: "工作汇总" };
 function nav(v, arg) {
   location.hash = v + (arg ? "/" + arg : "");
 }
@@ -50,11 +50,75 @@ async function render() {
     if (v === "companies") return arg ? viewCompany(app, +arg) : viewCompanies(app);
     if (v === "imports") return viewImports(app);
     if (v === "sweaters") return viewSweaterBatches(app, arg);
+    if (v === "outreach") return viewMail(app);
     if (v === "products") return viewProducts(app);
     if (v === "summary") return viewSummary(app);
   });
 }
 window.addEventListener("hashchange", render);
+
+// ------------------------------------------------------------ Dot 邮件序列
+async function viewMail(app) {
+  const root = "/api/outreach/";
+  const [stats, companies, sequences] = await Promise.all([api(root + "overview"), api("/api/companies"), api(root + "sequences")]);
+  const mock = stats.smtp.mode === "mock";
+  const action = (id, type, label) => `<button class="s" data-id="${id}" data-mail="${type}">${label}</button>`;
+  app.innerHTML = `<section class="card" id="mail">
+    <h2>邮件序列（Dot） · ${mock ? "离线模拟" : "SMTP 已配置"}</h2>
+    <div class="row">活动 ${stats.campaigns} · 序列 ${stats.sequences} · 排队 ${stats.queued} · 停止 ${stats.stopped} · 今日已接受（UTC） ${stats.sent_today} / ${stats.daily_limit}
+      <button class="s" data-mail="tick" ${mock ? "" : "disabled"}>模拟发送到期邮件</button></div>
+    <p class="note">仅处理已审核且到期的轮次。模拟会更新队列和联系记录，不会对外发送。服务接受不代表送达或回复。</p>
+    <div class="two"><div><label for="dot-text">Dot CSV 或 JSON 数组</label>
+      <textarea id="dot-text" placeholder="公司名称,邮箱,地区,沟通语言,产品线"></textarea>
+      <div class="row"><button class="s" data-mail="import">导入画像</button><span id="dot-result" role="status"></span></div></div>
+    <div><label for="dot-customer">客户</label><select id="dot-customer"><option value="">请选择客户</option>${opts(companies.map(c => [c.id, c.name + " · " + (c.contact_channel || "使用联系人")]))}</select>
+      <label for="dot-language">语言</label><select id="dot-language">${opts([["", "按画像（默认 EN）"], "EN", "DE", "FR", "ES", "JA", "ZH"])}</select>
+      <div class="row"><button class="b" data-mail="create">生成三轮待审草稿</button></div></div></div>
+    ${sequences.map(s => `<article><h3>#${s.id} · ${esc(s.company_name)} · ${esc(s.recipient_email)} · ${esc(s.language)} ${tag(s.status)}</h3>
+      ${s.rounds.map(q => `<details><summary>第 ${q.round_no} 轮 · ${esc(q.local_window_label)} · ${esc(q.draft.subject)}
+        ${tag(q.draft.status)} ${tag(q.status)} ${tag(q.issues.length ? "安检未通过" : "安检通过")}</summary>
+        ${q.issues.length || q.last_error ? `<div class="badbox">${esc([...q.issues, q.last_error].filter(Boolean).join("；"))}</div>` : ""}
+        <pre class="draft">${esc(q.draft.body)}</pre></details>`).join("")}
+      <div class="row">${s.status === "draft" ? action(s.id, "approve", "审核三轮并入队") : ""}
+        ${s.status.startsWith("stopped_") ? "" : action(s.id,"replied","客户已回复") + action(s.id,"unsubscribed","退订") + action(s.id,"rejected","拒联") + action(s.id,"bounced_hard","硬退信")}</div></article>`).join("") || '<p class="empty">尚无邮件序列</p>'}
+    </section>`;
+  $("#mail").onclick = e => run(async () => {
+    const button = e.target.closest("button[data-mail]");
+    if (!button || button.disabled) return;
+    const { mail, id } = button.dataset;
+    const post = (path, body) => api(root + path, "POST", { ...body, by: me() });
+    button.disabled = true;
+    try {
+      let report;
+      if (mail === "import") {
+        const text = $("#dot-text").value.trim();
+        const r = await post("import-dot", text.startsWith("[") ? { records: JSON.parse(text) } : { csv_text: text });
+        report = `共 ${r.total} 条，新增 ${r.inserted}，补全 ${r.enriched}，重复 ${r.skipped_duplicate + r.skipped_batch_domain_duplicate}，停联 ${r.skipped_stopped}，错误 ${r.errors.length}。${r.errors.join(" ")}`;
+      } else if (mail === "create") {
+        if (!$("#dot-customer").value) throw new Error("请选择客户");
+        await post("sequences", { company_id: +$("#dot-customer").value, language: $("#dot-language").value });
+      } else if (mail === "tick") {
+        const r = await post("dispatch-tick", { mode: "mock" });
+        toast(`模拟接受 ${r.sent} 封，延后 ${r.deferred}，停发 ${r.cancelled}，失败 ${r.failed}`);
+      } else if (mail === "approve") {
+        const seq = sequences.find(s => s.id === +id);
+        if (seq.rounds.some(q => q.issues.length || !["待审", "可使用"].includes(q.draft.status))) throw new Error("请先核对各轮安检和草稿状态");
+        if (!confirm(`确认已逐轮核对 ${seq.recipient_email} 的三封邮件，审核为可使用并加入${mock ? "模拟" : "真实 SMTP"}队列？`)) return;
+        for (const q of seq.rounds) {
+          if (q.draft.status !== "可使用") await api("/api/drafts/" + q.draft_id + "/status", "POST", { status: "可使用", by: me() });
+        }
+        await post("sequences/" + id + "/approve-queue", { mode: stats.smtp.mode });
+      } else {
+        if (!confirm("记录“" + button.textContent + "”并停止此序列？退订、拒联和硬退信会更新停联状态。")) return;
+        await post("sequences/" + id + "/event", { event_type: mail });
+      }
+      await render();
+      if (report && $("#dot-result")) $("#dot-result").textContent = report;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 
 // ------------------------------------------------------------ 已登记产品留档
 const batchApi = "/api/sweater-batches";

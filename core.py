@@ -4,7 +4,7 @@
 原则（来自 .omx/plans 主方案）：
 - 客户原文只追加不覆盖；摘要/草稿从原文派生，可定位原文位置。
 - “客户希望”与“公司已确认能提供”分开；价格、交期、未核成分只列待核，不承诺。
-- 草稿只保存与人工复制，工具不发送；“已联系”只来自人工记录。
+- 普通草稿只保存与人工复制；Dot 邮件序列另行审核、调度和留痕。
 - 任务完成不推进需求状态；单据新版本不覆盖旧版本。
 - 公开导出只读产品表，并且只输出已核实的事实；输出前再扫一遍禁公开内容。
 - v1.1（整合需求 V1 补差）：停止联系拦截、待办取消、联系人与买家画像、草稿收件信息与审核、
@@ -89,7 +89,9 @@ CREATE TABLE IF NOT EXISTS companies (
   created_at TEXT, updated_at TEXT,
   stage TEXT DEFAULT '未标记', follow_status TEXT, follow_tags TEXT DEFAULT '[]', intent TEXT DEFAULT '未设置',
   categories TEXT, source_type TEXT, groups_text TEXT, pinned INTEGER DEFAULT 0, trashed INTEGER DEFAULT 0,
-  last_note_at TEXT
+  last_note_at TEXT,
+  dot_lead_id TEXT, email_grade TEXT, product_lines TEXT, comm_language TEXT,
+  timezone_hint TEXT, evidence_summary TEXT
 );
 CREATE TABLE IF NOT EXISTS inquiries (
   id INTEGER PRIMARY KEY,
@@ -145,6 +147,30 @@ CREATE TABLE IF NOT EXISTS people (
   stopped INTEGER DEFAULT 0, notes TEXT, is_synthetic INTEGER DEFAULT 0,
   created_at TEXT, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS email_campaigns (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, batch_code TEXT, status TEXT DEFAULT 'active',
+  daily_limit INTEGER DEFAULT 30, domain_cooldown_days INTEGER DEFAULT 14,
+  created_by TEXT, created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS email_sequences (
+  id INTEGER PRIMARY KEY, campaign_id INTEGER REFERENCES email_campaigns(id),
+  company_id INTEGER NOT NULL REFERENCES companies(id), person_id INTEGER REFERENCES people(id),
+  recipient_email TEXT NOT NULL, recipient_domain TEXT NOT NULL, language TEXT DEFAULT 'EN',
+  timezone_name TEXT DEFAULT 'America/New_York', status TEXT DEFAULT 'draft', stop_reason TEXT,
+  created_by TEXT, created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS email_dispatch_queue (
+  id INTEGER PRIMARY KEY, sequence_id INTEGER NOT NULL REFERENCES email_sequences(id),
+  draft_id INTEGER NOT NULL REFERENCES drafts(id), round_no INTEGER NOT NULL,
+  scheduled_at_utc TEXT, local_window_label TEXT, status TEXT DEFAULT 'draft',
+  attempt_count INTEGER DEFAULT 0, provider_msg_id TEXT, last_error TEXT, sent_at TEXT,
+  idempotency_key TEXT UNIQUE NOT NULL, created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS email_events (
+  id INTEGER PRIMARY KEY, sequence_id INTEGER REFERENCES email_sequences(id),
+  queue_id INTEGER REFERENCES email_dispatch_queue(id), company_id INTEGER REFERENCES companies(id),
+  event_type TEXT NOT NULL, detail TEXT, actor TEXT, created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS buyer_profiles (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL, products_focus TEXT, market TEXT, buyer_type TEXT,
@@ -194,7 +220,9 @@ CREATE TABLE IF NOT EXISTS error_log (
 MIGRATIONS = {
     "products": [("sizes_status", "TEXT DEFAULT '待核实'"), ("measurements", "TEXT"), ("moq_custom", "TEXT"),
                  ("moq_custom_status", "TEXT DEFAULT '待核实'")],
-    "companies": [("profile_id", "INTEGER")],
+    "companies": [("profile_id", "INTEGER"), ("dot_lead_id", "TEXT"), ("email_grade", "TEXT"),
+                  ("product_lines", "TEXT"), ("comm_language", "TEXT"), ("timezone_hint", "TEXT"),
+                  ("evidence_summary", "TEXT")],
     "drafts": [("recipient_contact_id", "INTEGER"), ("recipient_text", "TEXT"), ("subject", "TEXT"),
                ("language", "TEXT DEFAULT '英语'"), ("attachments", "TEXT"), ("fact_versions", "TEXT DEFAULT '{}'"),
                ("reviewed_by", "TEXT"), ("reviewed_at", "TEXT")],
