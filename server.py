@@ -435,8 +435,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
         except ValueError:
             return self._send(400, {"error": "JSON 格式无效"})
+        db = (Path(DATA_DIR) / "marketing.db").resolve().as_uri()
         try:
-            conn = sqlite3.connect(os.path.join(DATA_DIR, "marketing.db"), timeout=10, check_same_thread=False)
+            conn = sqlite3.connect(db + "?mode=rw", uri=True, timeout=10, check_same_thread=False)
             try:
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA foreign_keys=ON")
@@ -459,7 +460,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "请从已登录的营销工作台操作"})
         # HTTP 入口使用独立工作库，保留旧的非 HTTP 调用方注入连接的方式。
         if method == "POST" and u.path == "/api/outreach/dispatch-tick" and isinstance(self, Handler):
-            return self._outreach_dispatch_tick(method, u.path)
+            try:
+                return self._outreach_dispatch_tick(method, u.path)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+            except Exception:
+                log("邮件调度请求处理异常，请刷新队列核对状态")
+                return self._send(500, {"error": "邮件调度未完成，请刷新队列核对状态"})
         if u.path == "/api/sweater-batches" or u.path.startswith("/api/sweater-batches/"):
             try:
                 return self._sweater_request(method, u.path)
