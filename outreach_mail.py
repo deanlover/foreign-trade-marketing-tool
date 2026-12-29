@@ -7,6 +7,7 @@ import re
 import smtplib
 import ssl
 import stat
+from contextlib import nullcontext
 from datetime import datetime, time, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -321,7 +322,7 @@ def validate_outbound_email(conn, draft, company, person=None):
     if not re.search(r"\b(?:unsubscribe|opt[ -]out|stop|abmelden|désinscrire|darse de baja)\b|退订|配信停止", body, re.I):
         issues.append("缺少退订说明")
     own = (company.get("name") or "").strip().casefold()
-    folded = text.casefold()
+    folded = _strip_template_boilerplate(conn, text).casefold()
     for row in conn.execute("SELECT name FROM companies WHERE id IS NOT ?", (company.get("id"),)):
         name = row[0].strip().casefold()
         other = folded.replace(own, " ") if own and name in own else folded
@@ -361,6 +362,24 @@ _COPY = {
 }
 
 
+def _signature(sig, lang):
+    team = {"EN": "Sales team", "DE": "Vertriebsteam", "FR": "Équipe commerciale",
+            "ES": "Equipo comercial", "JA": "", "ZH": "业务团队"}
+    return "\n".join(filter(None, (_COPY[lang][3], sig["sig_name"] or team[lang], sig["sig_company"], sig["sig_contact"])))
+
+
+def _strip_template_boilerplate(conn, text):
+    # 只去掉末尾完整的模板块，保留主题和正文中同名的内容。
+    text = text.replace("\r\n", "\n").rstrip()
+    sig = core.signature(conn)
+    for lang, (_, _, footer, closing, _) in _COPY.items():
+        text = text.removesuffix("\n" + footer).rstrip()
+        for block in (_signature(sig, lang), closing):
+            if text.endswith("\n" + block):
+                return text.removesuffix("\n" + block)
+    return text
+
+
 def create_outreach_sequence(conn, company_id, campaign_id=None, person_id=None, product_ids=None,
                              language=None, who="", base_utc=None):
     company = one(conn, "SELECT * FROM companies WHERE id=?", (company_id,))
@@ -383,16 +402,19 @@ def create_outreach_sequence(conn, company_id, campaign_id=None, person_id=None,
     problems = _recipient_issues(conn, company, person, email)
     if problems:
         raise UserError("；".join(problems))
-    lang = (language or company["comm_language"] or "EN").strip().upper()
+    explicit = (language or "").strip()
+    lang = (explicit or company["comm_language"] or "EN").strip().upper()
     lang = {"英语": "EN", "德语": "DE", "法语": "FR", "西班牙语": "ES", "日语": "JA", "中文": "ZH"}.get(lang, lang)
     if lang not in OUTREACH_LANGUAGES:
-        raise UserError("请选择支持的沟通语言")
+        if explicit:
+            raise UserError("请选择支持的沟通语言")
+        lang = "EN"
     products = (core._products(conn, product_ids) if product_ids else
                 match_verified_products(conn, company["product_lines"] or ""))
     if product_ids and (len(products) != len(product_ids) or any(not _facts(p) or
                        (p["is_synthetic"] and not company["is_synthetic"]) for p in products)):
         raise UserError("请选择含已核实事实的有效产品")
-    subjects, prompts, footer, closing, labels = _COPY[lang]
+    subjects, prompts, footer, _, labels = _COPY[lang]
     ali = core._prefer_ali(company) or re.search(r"阿里|alibaba", company["source"] or "", re.I)
     cards = []
     for product in products:
@@ -400,9 +422,7 @@ def create_outreach_sequence(conn, company_id, campaign_id=None, person_id=None,
         link = (product["ali_url" if ali else "site_url"] or "").strip()
         cards.append("\n".join(filter(None, [product["name"], " · ".join(facts), link])))
     sig = core.signature(conn)
-    team = {"EN": "Sales team", "DE": "Vertriebsteam", "FR": "Équipe commerciale",
-            "ES": "Equipo comercial", "JA": "", "ZH": "业务团队"}
-    signature = "\n".join(filter(None, (closing, sig["sig_name"] or team[lang], sig["sig_company"], sig["sig_contact"])))
+    signature = _signature(sig, lang)
     ids = [p["id"] for p in products]
     versions = json.dumps(core._fact_versions(conn, ids))
     region = company["timezone_hint"] or company["region"]
@@ -635,11 +655,23 @@ def _limited(conn, seq, now, cfg):
         (seq["recipient_domain"], seq["id"], (now - timedelta(days=days)).isoformat()))
 
 
-def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None):
+def _retry_status(conn, sid):
+    # 等待发送时可能已收到退订，持写锁复核后才能重新排队。
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    return "approved_queued" if _sequence(conn, sid)["status"] == "approved_queued" else "cancelled"
+
+
+def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None, db_lock=None, *, expected_mode=None):
+    if db_lock is None:
+        db_lock = nullcontext()
     now = _utc(now_utc)
     if max_send is not None and (type(max_send) is not int or max_send < 0):
         raise UserError("发送上限须为非负整数")
-    cfg = get_smtp_config(conn)
+    with db_lock:
+        cfg = get_smtp_config(conn)
+    if expected_mode is not None and cfg["mode"] != expected_mode:
+        raise UserError("通道发生变化，请刷新后重新调度")
     if transport is None:
         transport = RealSmtpTransport(cfg) if cfg["mode"] == "smtp" else MockSmtpTransport()
     real = isinstance(transport, RealSmtpTransport)
@@ -648,7 +680,8 @@ def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None):
     channel = "营销邮件(SMTP)" if real else "营销邮件(模拟)"
     result = dict(sent=0, cancelled=0, deferred=0, bounced_hard=0, failed=0)
     # 迟发时按前轮实际接受日期顺延，避免积压时连续发送三封。
-    due = rows(conn.execute("""SELECT q.* FROM email_dispatch_queue q JOIN email_sequences s ON s.id=q.sequence_id
+    with db_lock:
+        due = rows(conn.execute("""SELECT q.* FROM email_dispatch_queue q JOIN email_sequences s ON s.id=q.sequence_id
         WHERE q.status='approved_queued' AND s.status='approved_queued' AND julianday(q.scheduled_at_utc)<=julianday(?)
         AND NOT EXISTS (SELECT 1 FROM email_dispatch_queue p WHERE p.sequence_id=q.sequence_id
                         AND p.round_no<q.round_no AND (p.status<>'sent_accepted' OR
@@ -659,9 +692,11 @@ def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None):
         if max_send is not None and result["sent"] >= max_send:
             break
         sid, qid = q["sequence_id"], q["id"]
-        with conn:
+        with db_lock, conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
+            if get_smtp_config(conn) != cfg:
+                raise UserError("发送配置发生变化，请刷新后重新调度")
             seq = _sequence(conn, sid)
             if seq["status"] != "approved_queued" or not one(conn,
                     "SELECT id FROM email_dispatch_queue WHERE id=? AND status='approved_queued'", (qid,)):
@@ -684,12 +719,12 @@ def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None):
         try:
             receipt = transport.send(message)
         except UserError:
-            with conn:
-                _update(conn, "email_dispatch_queue", qid, dict(status="approved_queued", last_error="请检查 SMTP 配置"))
+            with db_lock, conn:
+                _update(conn, "email_dispatch_queue", qid, dict(status=_retry_status(conn, sid), last_error="请检查 SMTP 配置"))
             raise
         except (OSError, smtplib.SMTPException):
             receipt = {}
-        with conn:
+        with db_lock, conn:
             stamp = core.now()
             update = dict(updated_at=stamp, last_error=None)
             if receipt.get("hard_bounce"):
@@ -704,8 +739,7 @@ def run_dispatch_tick(conn, now_utc=None, transport=None, max_send=None):
                         result="发送服务已接受(Round %d)" % q["round_no"], recorded_by=channel, created_at=stamp))
                 result["sent"] += 1
             elif receipt.get("temp_error"):
-                active = _sequence(conn, sid)["status"] == "approved_queued"
-                update.update(status="approved_queued" if active else "cancelled", last_error="临时错误")
+                update.update(status=_retry_status(conn, sid), last_error="临时错误")
                 result["failed"] += 1
             else:
                 update.update(status="unknown", last_error="发送结果不明，请人工核对")

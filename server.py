@@ -27,6 +27,7 @@ DATA_DIR = os.path.join(BASE, "data")
 STATIC = os.path.join(BASE, "static")
 LOCK = threading.Lock()
 CONN = None
+OUTREACH_TRANSPORT = None
 LAST_BACKUP_DAY = None
 
 
@@ -108,11 +109,12 @@ def outreach_route(conn, method, path, body, employee):
             return {"id": sid}
         if path == "dispatch-tick":
             mode = mail.get_smtp_config(conn)["mode"]
-            if body.get("mode", "mock") != mode:
-                raise core.UserError("发送通道不符，真实调度须明确指定 SMTP")
             if employee and mode == "smtp":
                 raise PermissionError
-            return mail.run_dispatch_tick(conn, max_send=body.get("max_send"))
+            if body.get("mode", "mock") != mode:
+                raise core.UserError("发送通道不符，真实调度须明确指定 SMTP")
+            return mail.run_dispatch_tick(conn, transport=OUTREACH_TRANSPORT, max_send=body.get("max_send"),
+                                          expected_mode=mode)
         match = re.fullmatch(r"sequences/([0-9]{1,18})/(approve-queue|event)", path)
         if match:
             sid = int(match[1])
@@ -418,12 +420,46 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(503, {"error": "工作库暂不可用，请稍后查看同一批次"})
         return self._send(200, result)
 
+    def _outreach_dispatch_tick(self, method, path):
+        if self.headers.get_content_type() != "application/json":
+            return self._send(415, {"error": "需要 JSON 请求"})
+        sizes = self.headers.get_all("Content-Length") or []
+        if (self.headers.get("Transfer-Encoding") or len(sizes) != 1
+                or not re.fullmatch(r"[0-9]{1,4}", sizes[0]) or not 0 < int(sizes[0]) <= 512):
+            return self._send(400, {"error": "请求长度无效"})
+        length = int(sizes[0])
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return self._send(400, {"error": "请求长度无效"})
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return self._send(400, {"error": "JSON 格式无效"})
+        try:
+            conn = sqlite3.connect(os.path.join(DATA_DIR, "marketing.db"), timeout=10, check_same_thread=False)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                result = outreach_route(conn, method, path[len("/api/outreach/"):], body, self.employee)
+            finally:
+                conn.close()
+        except core.UserError as e:
+            return self._send(400, {"error": str(e)})
+        except PermissionError:
+            return self._send(403, {"error": "无权查看或操作该记录"})
+        except sqlite3.OperationalError:
+            return self._send(503, {"error": "工作库暂不可用，请稍后重试"})
+        return self._send(200, result)
+
     def _handle(self, method):
         u = urlparse(self.path)
         if u.path.startswith("/api/outreach/") and not self._local_origin(method != "GET"):
             return self._send(403, {"error": "请从营销工具页面操作"})
         if self.employee and not self._local_origin(method in ("POST", "PUT")):
             return self._send(403, {"error": "请从已登录的营销工作台操作"})
+        # HTTP 入口使用独立工作库，保留旧的非 HTTP 调用方注入连接的方式。
+        if method == "POST" and u.path == "/api/outreach/dispatch-tick" and isinstance(self, Handler):
+            return self._outreach_dispatch_tick(method, u.path)
         if u.path == "/api/sweater-batches" or u.path.startswith("/api/sweater-batches/"):
             try:
                 return self._sweater_request(method, u.path)

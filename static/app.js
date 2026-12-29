@@ -70,11 +70,15 @@ async function viewMail(app) {
     <p class="note">仅处理已审核且到期的轮次。模拟会更新队列和联系记录，不会对外发送。服务接受不代表送达或回复。</p>
     <div class="two"><div><label for="dot-text">Dot CSV 或 JSON 数组</label>
       <textarea id="dot-text" placeholder="公司名称,邮箱,地区,沟通语言,产品线"></textarea>
+      <label for="dot-batch">批次号（可选）</label>
+      <input id="dot-batch" type="text" placeholder="批次号（可选，跨次导入同批次去重）">
       <div class="row"><button class="s" data-mail="import">导入画像</button><span id="dot-result" role="status"></span></div></div>
     <div><label for="dot-customer">客户</label><select id="dot-customer"><option value="">请选择客户</option>${opts(companies.map(c => [c.id, c.name + " · " + (c.contact_channel || "使用联系人")]))}</select>
       <label for="dot-language">语言</label><select id="dot-language">${opts([["", "按画像（默认 EN）"], "EN", "DE", "FR", "ES", "JA", "ZH"])}</select>
       <div class="row"><button class="b" data-mail="create">生成三轮待审草稿</button></div></div></div>
-    ${sequences.map(s => `<article><h3>#${s.id} · ${esc(s.company_name)} · ${esc(s.recipient_email)} · ${esc(s.language)} ${tag(s.status)}</h3>
+    ${sequences.map(s => `<article><h3>#${s.id} · ${esc(s.company_name)} · ${esc(s.recipient_email)} · ${esc(s.language)} ${tag(s.status)}
+      ${s.status === "approved_queued" && s.rounds.length > 0 && s.rounds.every(q => q.status === "sent_accepted")
+        ? tag("已完成") + " <small>可继续登记回复/退订</small>" : ""}</h3>
       ${s.rounds.map(q => `<details><summary>第 ${q.round_no} 轮 · ${esc(q.local_window_label)} · ${esc(q.draft.subject)}
         ${tag(q.draft.status)} ${tag(q.status)} ${tag(q.issues.length ? "安检未通过" : "安检通过")}</summary>
         ${q.issues.length || q.last_error ? `<div class="badbox">${esc([...q.issues, q.last_error].filter(Boolean).join("；"))}</div>` : ""}
@@ -92,7 +96,14 @@ async function viewMail(app) {
       let report;
       if (mail === "import") {
         const text = $("#dot-text").value.trim();
-        const r = await post("import-dot", text.startsWith("[") ? { records: JSON.parse(text) } : { csv_text: text });
+        const body = { batch_code: ($("#dot-batch")?.value || "").trim() };
+        if (text.startsWith("[")) {
+          try { body.records = JSON.parse(text); }
+          catch { throw new Error("JSON 格式无效，请检查括号与引号"); }
+        } else {
+          body.csv_text = text;
+        }
+        const r = await post("import-dot", body);
         report = `共 ${r.total} 条，新增 ${r.inserted}，补全 ${r.enriched}，重复 ${r.skipped_duplicate + r.skipped_batch_domain_duplicate}，停联 ${r.skipped_stopped}，错误 ${r.errors.length}。${r.errors.join(" ")}`;
       } else if (mail === "create") {
         if (!$("#dot-customer").value) throw new Error("请选择客户");
